@@ -1,0 +1,6 @@
+{
+  "name": "SKU Audit Studio",
+  "description": "Kiểm tra trùng lặp SKU và đối chiếu thương hiệu, nhà sản xuất trực tuyến từ file Excel, CSV và Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
