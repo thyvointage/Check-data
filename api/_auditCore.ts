@@ -277,7 +277,8 @@ function formatGeminiErrorVi(err: any): { status: number; message: string } {
     numericStatus === 403 ||
     numericStatus === 401 ||
     rawMessage.includes('PERMISSION_DENIED') ||
-    rawMessage.includes('API_KEY_INVALID')
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.toLowerCase().includes('api key not valid')
   ) {
     return {
       status: numericStatus === 401 ? 401 : 403,
@@ -294,10 +295,16 @@ function formatGeminiErrorVi(err: any): { status: number; message: string } {
     };
   }
 
+  const shortDetail = rawMessage
+    .replace(/\s+/g, ' ')
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '***')
+    .slice(0, 160);
+
   return {
     status: numericStatus >= 400 && numericStatus < 600 ? numericStatus : 500,
-    message:
-      'Không thể hoàn tất đối chiếu Internet qua Gemini API. Vui lòng kiểm tra biến môi trường GEMINI_API_KEY và thử lại.',
+    message: shortDetail
+      ? `Không thể hoàn tất đối chiếu Internet qua Gemini API: ${shortDetail}`
+      : 'Không thể hoàn tất đối chiếu Internet qua Gemini API. Vui lòng kiểm tra biến môi trường GEMINI_API_KEY và thử lại.',
   };
 }
 
@@ -333,10 +340,22 @@ async function generateAuditWithFallback(prompt: string) {
       lastError = err;
       const status = Number(err?.status) || 0;
       const msg = String(err?.message || '');
+      const lowerMsg = msg.toLowerCase();
+      const isModelOrToolUnsupported400 =
+        status === 400 &&
+        !lowerMsg.includes('api key') &&
+        !msg.includes('API_KEY_INVALID') &&
+        (lowerMsg.includes('not found') ||
+          lowerMsg.includes('not supported') ||
+          lowerMsg.includes('tool') ||
+          lowerMsg.includes('search') ||
+          lowerMsg.includes('model'));
+
       const isQuotaOrUnavailable =
         status === 429 ||
         status === 404 ||
         status === 503 ||
+        isModelOrToolUnsupported400 ||
         msg.includes('RESOURCE_EXHAUSTED') ||
         msg.includes('NOT_FOUND');
 

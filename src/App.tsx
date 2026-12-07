@@ -220,16 +220,30 @@ export default function App() {
       }
 
       if (!res.ok) {
-        const msg =
+        const rawSnippet = rawBody
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 180);
+        const structuredError =
           typeof data?.error === 'string' && !data.error.trim().startsWith('{')
             ? data.error
-            : res.status === 404 || res.status === 405
-              ? `Không tìm thấy API /api/audit-skus (${res.status}). Hãy đảm bảo thư mục /api đã được deploy lên Vercel.`
-              : res.status === 504 || res.status === 502
-                ? `Máy chủ phản hồi quá thời gian (${res.status} Timeout). Vui lòng thử chọn từng nhóm nhỏ bằng nút "Đối chiếu dòng chọn".`
-                : res.status === 429
-                  ? 'Gemini API đã vượt hạn mức sử dụng (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu".'
-                  : `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}). Vui lòng kiểm tra GEMINI_API_KEY và thử lại.`;
+            : typeof data?.error?.message === 'string'
+              ? data.error.message
+              : typeof data?.message === 'string'
+                ? data.message
+                : '';
+        const msg =
+          structuredError ||
+          (res.status === 404 || res.status === 405
+            ? `Không tìm thấy API /api/audit-skus (${res.status}). Hãy đảm bảo thư mục /api đã được deploy lên Vercel.`
+            : res.status === 504 || res.status === 502
+              ? `Máy chủ phản hồi quá thời gian (${res.status} Timeout). Vui lòng thử chọn từng nhóm nhỏ bằng nút "Đối chiếu dòng chọn".`
+              : res.status === 429
+                ? 'Gemini API đã vượt hạn mức sử dụng (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu".'
+                : rawSnippet
+                  ? `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}): ${rawSnippet}`
+                  : `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}). Vui lòng kiểm tra GEMINI_API_KEY và thử lại.`);
         throw new Error(msg);
       }
 

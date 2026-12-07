@@ -1,8 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/*.ts": {
-      "maxDuration": 60,
+    "api/audit-skus.ts": {
+      "maxDuration": 60
+    },
+    "api/sample-dataset.ts": {
       "includeFiles": "public/assets/aistudio/**"
     }
   },

@@ -3,7 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs/promises';
 import dotenv from 'dotenv';
-import { executeSkuAudit } from './server/auditCore';
+import { executeSkuAudit } from './api/_auditCore.js';
 
 dotenv.config();
 
