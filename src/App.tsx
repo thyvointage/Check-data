@@ -180,14 +180,14 @@ export default function App() {
           .filter(Boolean)
       )
     );
-    const BATCH_SIZE = 15;
+    const BATCH_SIZE = 8;
 
     setAuditProgress({ done: 0, total: targets.length });
     setAuditError(null);
 
     for (let i = 0; i < targets.length; i += BATCH_SIZE) {
       if (i > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 900));
+        await new Promise((resolve) => setTimeout(resolve, 700));
       }
       const chunk = targets.slice(i, i + BATCH_SIZE);
       const payload = {
@@ -223,9 +223,13 @@ export default function App() {
         const msg =
           typeof data?.error === 'string' && !data.error.trim().startsWith('{')
             ? data.error
-            : res.status === 429
-              ? 'Gemini API đã vượt hạn mức sử dụng (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu" hoặc chọn API Key có bật Billing trong Settings > Secrets.'
-              : 'Lỗi khi đối chiếu SKU trên Internet. Vui lòng thử lại.';
+            : res.status === 404 || res.status === 405
+              ? `Không tìm thấy API /api/audit-skus (${res.status}). Hãy đảm bảo thư mục /api đã được deploy lên Vercel.`
+              : res.status === 504 || res.status === 502
+                ? `Máy chủ phản hồi quá thời gian (${res.status} Timeout). Vui lòng thử chọn từng nhóm nhỏ bằng nút "Đối chiếu dòng chọn".`
+                : res.status === 429
+                  ? 'Gemini API đã vượt hạn mức sử dụng (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu".'
+                  : `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}). Vui lòng kiểm tra GEMINI_API_KEY và thử lại.`;
         throw new Error(msg);
       }
 

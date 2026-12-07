@@ -128,7 +128,10 @@ export const DataSourcePanel: React.FC<DataSourcePanelProps> = ({
     setUploadError(null);
     setIsLoadingSample(true);
     try {
-      const res = await fetch('/api/sample-dataset');
+      let res = await fetch('/api/sample-dataset');
+      if (!res.ok) {
+        res = await fetch('/assets/aistudio/S_a___u_n_nh_fb09340e');
+      }
       if (!res.ok) {
         throw new Error('Không thể tải dữ liệu mẫu từ máy chủ.');
       }
