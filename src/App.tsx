@@ -48,6 +48,8 @@ export default function App() {
   const [isAuditingSingle, setIsAuditingSingle] = useState(false);
   const [auditProgress, setAuditProgress] = useState({ done: 0, total: 0 });
   const [auditError, setAuditError] = useState<string | null>(null);
+  const modelCooldownRef = useRef<Map<string, number>>(new Map());
+  const lastUsedModelRef = useRef<string | undefined>(undefined);
   const [selectedRowIndex, setSelectedRowIndex] = useState<number | null>(null);
 
   const globalFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +191,16 @@ export default function App() {
       if (i > 0) {
         await new Promise((resolve) => setTimeout(resolve, 700));
       }
+      const now = Date.now();
+      const avoidModels: string[] = [];
+      for (const [m, until] of modelCooldownRef.current.entries()) {
+        if (until > now) {
+          avoidModels.push(m);
+        } else {
+          modelCooldownRef.current.delete(m);
+        }
+      }
+
       const chunk = targets.slice(i, i + BATCH_SIZE);
       const payload = {
         items: chunk.map(({ skuKey, row }) => ({
@@ -203,6 +215,8 @@ export default function App() {
         })),
         allSkusContext,
         allBrandMfgContext,
+        avoidModels,
+        lastUsedModel: lastUsedModelRef.current,
       };
 
       const res = await fetch('/api/audit-skus', {
@@ -240,11 +254,29 @@ export default function App() {
             : res.status === 504 || res.status === 502
               ? `Máy chủ phản hồi quá thời gian (${res.status} Timeout). Vui lòng thử chọn từng nhóm nhỏ bằng nút "Đối chiếu dòng chọn".`
               : res.status === 429
-                ? 'Gemini API đã vượt hạn mức sử dụng (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu".'
+                ? 'Tất cả model dự phòng đều tạm hết hạn mức (429 RESOURCE_EXHAUSTED). Vui lòng đợi 1 phút rồi bấm "Kiểm tra phần chưa đối chiếu".'
                 : rawSnippet
                   ? `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}): ${rawSnippet}`
                   : `Lỗi khi đối chiếu SKU trên Internet (HTTP ${res.status}). Vui lòng kiểm tra GEMINI_API_KEY và thử lại.`);
         throw new Error(msg);
+      }
+
+      if (typeof data?.modelUsed === 'string' && data.modelUsed) {
+        lastUsedModelRef.current = data.modelUsed;
+      }
+      if (Array.isArray(data?.rateLimitedModels)) {
+        for (const m of data.rateLimitedModels) {
+          if (typeof m === 'string' && m) {
+            modelCooldownRef.current.set(m, Date.now() + 65_000);
+          }
+        }
+      }
+      if (Array.isArray(data?.unavailableModels)) {
+        for (const m of data.unavailableModels) {
+          if (typeof m === 'string' && m) {
+            modelCooldownRef.current.set(m, Date.now() + 1_800_000);
+          }
+        }
       }
 
       const results = (data?.results || []) as InternetVerificationResult[];

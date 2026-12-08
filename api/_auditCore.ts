@@ -308,65 +308,182 @@ function formatGeminiErrorVi(err: any): { status: number; message: string } {
   };
 }
 
+const EXCLUDED_MODELS = new Set(['gemini-4-hydrogen']);
+
+interface ModelAttempt {
+  key: string;
+  model: string;
+  mode: 'search' | 'json' | 'plain';
+}
+
+const MODEL_POOL: Array<{
+  model: string;
+  modes: Array<'search' | 'json' | 'plain'>;
+}> = [
+  { model: 'gemma-4-31b-it', modes: ['search', 'json', 'plain'] },
+  { model: 'gemma-4-26b-a4b-it', modes: ['search', 'json', 'plain'] },
+  { model: 'gemini-3.1-flash-lite', modes: ['search', 'json'] },
+];
+
 const modeCooldownUntil = new Map<string, number>();
+const modelCooldownUntil = new Map<string, number>();
+const modelLastUsedAt = new Map<string, number>();
 
-async function generateAuditWithFallback(prompt: string) {
-  const attempts: Array<{ key: string; model: string; useSearch: boolean }> = [
-    { key: 'h2-search', model: 'gemini-4-hydrogen', useSearch: true },
-    { key: 'lite-search', model: 'gemini-3.1-flash-lite', useSearch: true },
-    { key: 'lite-json', model: 'gemini-3.1-flash-lite', useSearch: false },
-  ];
-
+function buildAdaptiveAttemptQueue(
+  avoidModels?: string[],
+  lastUsedModel?: string
+): ModelAttempt[] {
   const now = Date.now();
-  const activeAttempts = attempts.filter(
-    (a) => (modeCooldownUntil.get(a.key) || 0) <= now
+  const clientAvoidSet = new Set(
+    Array.isArray(avoidModels) ? avoidModels.map((m) => String(m).trim()) : []
   );
-  const candidateQueue = activeAttempts.length > 0 ? activeAttempts : [attempts[2]];
+
+  const availablePool = MODEL_POOL.filter((entry) => !EXCLUDED_MODELS.has(entry.model));
+
+  // Separate healthy models (not in server/client cooldown) from cooled-down models.
+  // Among healthy models, prioritize models NOT equal to lastUsedModel and least-recently used
+  // so RPM/TPM headroom is spread evenly and switches immediately when a model hits limits.
+  const healthy = availablePool
+    .filter(
+      (entry) =>
+        !clientAvoidSet.has(entry.model) &&
+        (modelCooldownUntil.get(entry.model) || 0) <= now
+    )
+    .sort((a, b) => {
+      const aJustUsed = lastUsedModel && a.model === lastUsedModel ? 1 : 0;
+      const bJustUsed = lastUsedModel && b.model === lastUsedModel ? 1 : 0;
+      if (aJustUsed !== bJustUsed) return aJustUsed - bJustUsed;
+      return (modelLastUsedAt.get(a.model) || 0) - (modelLastUsedAt.get(b.model) || 0);
+    });
+
+  const cooled = availablePool
+    .filter((entry) => !healthy.some((h) => h.model === entry.model))
+    .sort(
+      (a, b) =>
+        (modelCooldownUntil.get(a.model) || 0) - (modelCooldownUntil.get(b.model) || 0)
+    );
+
+  const orderedModels = healthy.length > 0 ? [...healthy, ...cooled] : cooled;
+  const queue: ModelAttempt[] = [];
+
+  for (const entry of orderedModels) {
+    for (const mode of entry.modes) {
+      const key = `${entry.model}:${mode}`;
+      if ((modeCooldownUntil.get(key) || 0) <= now) {
+        queue.push({ key, model: entry.model, mode });
+      }
+    }
+  }
+
+  if (queue.length === 0) {
+    for (const entry of orderedModels) {
+      const fallbackMode = entry.modes[entry.modes.length - 1];
+      queue.push({
+        key: `${entry.model}:${fallbackMode}`,
+        model: entry.model,
+        mode: fallbackMode,
+      });
+    }
+  }
+
+  return queue;
+}
+
+async function generateAuditWithFallback(
+  prompt: string,
+  options?: { avoidModels?: string[]; lastUsedModel?: string }
+) {
+  const candidateQueue = buildAdaptiveAttemptQueue(
+    options?.avoidModels,
+    options?.lastUsedModel
+  );
+  const rateLimitedModels = new Set<string>();
+  const unavailableModels = new Set<string>();
 
   let lastError: any = null;
   for (let i = 0; i < candidateQueue.length; i++) {
     const attempt = candidateQueue[i];
     try {
       const ai = getAiClient();
+      const config =
+        attempt.mode === 'search'
+          ? { tools: [{ googleSearch: {} }] }
+          : attempt.mode === 'json'
+            ? { responseMimeType: 'application/json' }
+            : undefined;
+
+      modelLastUsedAt.set(attempt.model, Date.now());
       const response = await ai.models.generateContent({
         model: attempt.model,
         contents: prompt,
-        config: attempt.useSearch
-          ? { tools: [{ googleSearch: {} }] }
-          : { responseMimeType: 'application/json' },
+        ...(config ? { config } : {}),
       });
-      return { response, usedSearch: attempt.useSearch, model: attempt.model };
+      return {
+        response,
+        usedSearch: attempt.mode === 'search',
+        model: attempt.model,
+        rateLimitedModels: Array.from(rateLimitedModels),
+        unavailableModels: Array.from(unavailableModels),
+      };
     } catch (err: any) {
       lastError = err;
       const status = Number(err?.status) || 0;
       const msg = String(err?.message || '');
       const lowerMsg = msg.toLowerCase();
-      const isModelOrToolUnsupported400 =
-        status === 400 &&
-        !lowerMsg.includes('api key') &&
-        !msg.includes('API_KEY_INVALID') &&
-        (lowerMsg.includes('not found') ||
-          lowerMsg.includes('not supported') ||
-          lowerMsg.includes('tool') ||
-          lowerMsg.includes('search') ||
-          lowerMsg.includes('model'));
 
-      const isQuotaOrUnavailable =
-        status === 429 ||
-        status === 404 ||
-        status === 503 ||
-        isModelOrToolUnsupported400 ||
-        msg.includes('RESOURCE_EXHAUSTED') ||
-        msg.includes('NOT_FOUND');
+      const isInvalidApiKey =
+        status === 401 ||
+        status === 403 ||
+        lowerMsg.includes('api key') ||
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('PERMISSION_DENIED');
 
-      if (!isQuotaOrUnavailable) {
+      if (isInvalidApiKey) {
         throw err;
       }
-      if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
-        modeCooldownUntil.set(attempt.key, Date.now() + 60_000);
+
+      const isModeUnsupported400 =
+        status === 400 &&
+        (lowerMsg.includes('not enabled') ||
+          lowerMsg.includes('json mode') ||
+          lowerMsg.includes('response_mime_type') ||
+          lowerMsg.includes('tool') ||
+          lowerMsg.includes('search') ||
+          lowerMsg.includes('controlled generation'));
+
+      const isModelUnavailable =
+        status === 404 ||
+        msg.includes('NOT_FOUND') ||
+        (status === 400 && !isModeUnsupported400 && lowerMsg.includes('model'));
+
+      const isQuotaOrOverload =
+        status === 429 ||
+        status === 503 ||
+        status === 500 ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        lowerMsg.includes('rate limit') ||
+        lowerMsg.includes('quota') ||
+        lowerMsg.includes('overloaded');
+
+      if (!isModeUnsupported400 && !isModelUnavailable && !isQuotaOrOverload) {
+        throw err;
       }
+
+      if (isModeUnsupported400) {
+        modeCooldownUntil.set(attempt.key, Date.now() + 1_800_000);
+      } else if (isModelUnavailable) {
+        modelCooldownUntil.set(attempt.model, Date.now() + 1_800_000);
+        unavailableModels.add(attempt.model);
+      } else if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || lowerMsg.includes('quota') || lowerMsg.includes('rate limit')) {
+        modelCooldownUntil.set(attempt.model, Date.now() + 65_000);
+        rateLimitedModels.add(attempt.model);
+      } else {
+        modelCooldownUntil.set(attempt.model, Date.now() + 30_000);
+        rateLimitedModels.add(attempt.model);
+      }
+
       if (i < candidateQueue.length - 1) {
-        await sleep(300);
+        await sleep(250);
       }
     }
   }
@@ -378,10 +495,18 @@ export async function executeSkuAudit(rawBody: unknown): Promise<AuditApiRespons
   try {
     const parsedBody =
       typeof rawBody === 'string' ? JSON.parse(rawBody || '{}') : rawBody || {};
-    const { items, allSkusContext, allBrandMfgContext } = parsedBody as {
+    const {
+      items,
+      allSkusContext,
+      allBrandMfgContext,
+      avoidModels,
+      lastUsedModel,
+    } = parsedBody as {
       items?: AuditRequestItem[];
       allSkusContext?: string[];
       allBrandMfgContext?: string[];
+      avoidModels?: string[];
+      lastUsedModel?: string;
     };
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -475,7 +600,16 @@ Trả về DUY NHẤT một mảng JSON hợp lệ (không kèm văn bản giả
   "confidence": "high" | "medium" | "low"
 }`;
 
-    const { response, model, usedSearch } = await generateAuditWithFallback(prompt);
+    const {
+      response,
+      model,
+      usedSearch,
+      rateLimitedModels,
+      unavailableModels,
+    } = await generateAuditWithFallback(prompt, {
+      avoidModels,
+      lastUsedModel,
+    });
 
     const rawText = response.text || '[]';
     const parsedItems = extractJsonArray(rawText);
@@ -593,6 +727,8 @@ Trả về DUY NHẤT một mảng JSON hợp lệ (không kèm văn bản giả
         totalSources: batchSources.length,
         modelUsed: model,
         usedSearch,
+        rateLimitedModels,
+        unavailableModels,
       },
     };
   } catch (err: any) {
